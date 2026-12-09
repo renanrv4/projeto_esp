@@ -1,9 +1,12 @@
-
 #ifndef SEQUENCE_PERTURBATION_H
 #define SEQUENCE_PERTURBATION_H
 
 #include <stdint.h>
 #include <stdbool.h>
+
+#include "attack_types.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 enum SequencePerturbationScenario : uint8_t {
     SP_SERVICE_INSERTION = 0,
@@ -14,18 +17,22 @@ enum SequencePerturbationScenario : uint8_t {
 
 struct SequencePerturbationConfig {
     SequencePerturbationScenario scenario;
-
-    uint32_t duration; // Duration of the perturbation in milliseconds
-    uint32_t interval; // Interval between perturbations in milliseconds
-
-    bool reproducible; // If true, the perturbation will be reproducible across runs; if false, it will be random
+    uint32_t duration;
+    uint32_t interval;
+    bool reproducible;
 };
+
+bool validateSequencePerturbationConfig(
+    const SequencePerturbationConfig& config
+);
 
 bool configureSequencePerturbation(
     const SequencePerturbationConfig& config
 );
 
-void startSequencePerturbation();
-void stopSequencePerturbation();
+void executeSequencePerturbation(
+    const ExperimentConfig& experiment,
+    TaskHandle_t taskHandle
+);
 
 #endif

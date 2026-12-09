@@ -1,23 +1,27 @@
-
 #include "sequence_perturbation.h"
 
 static SequencePerturbationConfig spConfig;
 
 static bool configured = false;
-static bool running = false;
 
-bool configureSequencePerturbation(
-    const SequencePerturbationConfig& config
-) {
-    if (running) {
-        return false;
-    }
-
+bool validateSequencePerturbationConfig(const SequencePerturbationConfig& config) {
     if (config.duration == 0) {
         return false;
     }
 
+    if (config.interval == 0) {
+        return false;
+    }
+
     if (config.scenario > SP_TEMPORAL_DISRUPTION) {
+        return false;
+    }
+
+    return true;
+}
+
+bool configureSequencePerturbation(const SequencePerturbationConfig& config) {
+    if (!validateSequencePerturbationConfig(config)) {
         return false;
     }
 
@@ -27,22 +31,10 @@ bool configureSequencePerturbation(
     return true;
 }
 
-void startSequencePerturbation() {
-    if (!configured || running) {
+void executeSequencePerturbation(const ExperimentConfig& experiment, TaskHandle_t taskHandle) {
+    if (!configured || taskHandle == nullptr) {
         return;
     }
 
-    running = true;
-
-    // A integração com a tarefa de execução será feita posteriormente.
-}
-
-void stopSequencePerturbation() {
-    if (!running) {
-        return;
-    }
-
-    running = false;
-
-    // A integração com a tarefa de execução será feita posteriormente.
+    // A lógica específica será implementada posteriormente.
 }

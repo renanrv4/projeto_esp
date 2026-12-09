@@ -3,7 +3,7 @@
 
 #include <stdint.h> 
 
-enum AttackTypes {
+enum AttackTypes : uint8_t{
     ATTACK_NONE = 0,
     ATTACK_SEQUENCE_PERTURBATION = 1,
     ATTACK_TIMING_MANIPULATION = 2,
