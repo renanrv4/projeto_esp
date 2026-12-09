@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
-import 'package:path_provider/path_provider.dart';
-import 'dart:io';
-import 'dart:convert';
-import 'package:csv/csv.dart';
+import 'services/esp32_service.dart';
+import 'services/dll_service.dart';
+import 'widgets/connection_section.dart';
+import 'widgets/uds_controls.dart';
+import 'widgets/attack_configuration_section.dart';
+import 'widgets/experiment_controls.dart';
+import 'widgets/sequence_perturbation_dialog.dart';
 
 void main() => runApp(MyApp());
 
@@ -26,135 +28,183 @@ class UDSControl extends StatefulWidget {
 
 class _UDSControlState extends State<UDSControl> {
   TextEditingController ipController = TextEditingController();
-  TextEditingController ssidController = TextEditingController();
-  TextEditingController passwordController = TextEditingController();
-  List<String> udsRequests = [
-    'sendDDoSECUHardwareVersion',
-    'sendDDoSECUHardwareNumber',
-    'sendDDoSECUSoftwareVersion',
-    'sendDDoSECUSoftwareNumber'
-  ];
-  String selectedRequest = 'sendDDoSECUHardwareVersion';
   TextEditingController logController = TextEditingController();
-  String requests = '';
-  String descriptions = '';
-  String? idToken;
+  
   bool isRunning = false;
-  bool showForm = false;
+  bool isExperimentConfigured = false;
+  bool isExperimentRunning = false;
+  bool isLoading = false;
 
-  Future<void> createLogSession(String ip) async {
-    final url = Uri.parse(
-      'https://espcan-8e413-default-rtdb.firebaseio.com/logs.json'
-    );
+  final DllService dllService = DllService();
 
-    final response = await http.post(
-      url,
-      headers: {"Content-Type": "application/json"},
-      body: json.encode({
-        "startedAt": DateTime.now().toIso8601String(),
-      }),
-    );
-    if (response.statusCode == 200) {
-      final data = json.decode(response.body);
-      idToken = data["name"]; // chave gerada pelo Firebase
-      print("Sessão criada: $idToken");
-    } else {
-      throw Exception("Erro ao criar sessão");
-    }
+  Esp32Service get esp32Service {
+    return Esp32Service(ip: ipController.text.trim());
   }
 
   // Envio de requisições UDS
-  Future<void> startUDSRequests(String ip) async {
-    await createLogSession(ip);
-    var url = Uri.parse('http://$ip/start');
-    var response = await http.get(url);
-    if (response.statusCode == 200) {
+  Future<void> startUDSRequests() async {
+    try {
+      final response = await esp32Service.startUDSRequests();
+
+      if (!mounted) return;
+
+      if (response.statusCode == 200) {
+        setState(() {
+          isRunning = true;
+        });
+      }
+    } catch (e) {
+      if (!mounted) return;
+
       setState(() {
-        isRunning = true;
-      });
-      fetchStructuredLog(ip);
-      // clearLog(ip);
-    }
-  }
-
-  Future<void> pushLogEntry(Map<String, dynamic> entry) async {
-    if(!isRunning || idToken == null) return;
-
-    final url = Uri.parse('https://espcan-8e413-default-rtdb.firebaseio.com/logs/$idToken/entries.json');
-    await http.post(
-      url,
-      headers: {"Content-Type": "application/json"},
-      body: json.encode(entry),
-    );
-  }
-
-  // Envio direto de uma requisição UDS
-  Future<void> sendUDSRequest(String ip, String request) async {
-    /*
-    var url = Uri.parse('http://$ip/send?request=$request');
-    var response = await http.get(url);
-    if (response.statusCode == 200) {
-      setState(() {
-        // Para não sobrecarregar esse métodos só realiza o request sem o print
-        // logController.text += "\n[Request Sent]: $request";  
+        logController.text += '\n[UDS]: Erro: $e';
       });
     }
-    */
   }
 
   // Parar envio de requisições UDS
-  Future<void> stopUDSRequests(String ip) async {
-    var url = Uri.parse('http://$ip/stop');
-    var response = await http.get(url);
-    if (response.statusCode == 200) {
+  Future<void> stopUDSRequests() async {
+    try {
+      final response = await esp32Service.stopUDSRequests();
+
+      if (!mounted) return;
+
+      if (response.statusCode == 200) {
+        setState(() {
+          isRunning = false;
+        });
+      }
+    } catch (e) {
+      if (!mounted) return;
+
       setState(() {
-        isRunning = false;
+        logController.text += '\n[UDS]: Erro: $e';
       });
     }
   }
 
-  // Atualiza o estado atual do log
-  Future<void> fetchStructuredLog(String ip) async {
-    while (isRunning) {
-      final url = Uri.parse('http://$ip/structured_log');
-      final response = await http.get(url);
+  Future<void> restartFlash() async {
+    try {
+      final response = await esp32Service.restartFlash();
 
-      if (response.statusCode == 200) {
-        final decoded = json.decode(response.body);
-        final List logs = decoded['logs'];
+      if (!mounted) return;
 
-        for (final log in logs) {
-          await pushLogEntry(log);
-        }
+      setState(() {
+        logController.text += response.statusCode == 200
+            ? '\n[Flash]: Restart enviado'
+            : '\n[Flash]: Erro ${response.statusCode}';
+      });
+    } catch (e) {
+      if (!mounted) return;
 
-        if (logs.isNotEmpty) {
-          await http.post(
-            Uri.parse('http://$ip/structured_log/ack'),
-            headers: {"Content-Type": "application/json"},
-            body: json.encode({"count": logs.length}),
-          );
-        }
-      }
-
-      await Future.delayed(const Duration(milliseconds: 200));
+      setState(() {
+        logController.text += '\n[Flash]: Erro: $e';
+      });
     }
   }
 
   // Função que faz a chamada ao servidor quando a condição é atendida.
   Future<void> callServerFunction(String extractedData) async {
-    List<String> bytes = extractedData.split(" ");
-    if (bytes.length < 2) return;
+    try {
+      final response =
+          await dllService.callServerFunction(extractedData);
 
-    String byte1 = bytes[0];
-    String byte2 = bytes[1];
+      if (!mounted) return;
 
-    var url = Uri.parse(
-        'http://192.168.10.6:5138/dll/execute_function?data1=$byte1&data2=$byte2');
-    var response = await http.get(url);
-
-    if (response.statusCode == 200) {
       setState(() {
-        logController.text += "\n[DLL Response]: ${response.body}";
+        logController.text +=
+            '\n[DLL Response]: ${response.body}';
+      });
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        logController.text += '\n[DLL]: Erro: $e';
+      });
+    }
+  }
+
+  Future<void> startExperiment() async {
+    if (!isExperimentConfigured || isLoading) return;
+
+    setState(() => isLoading = true);
+
+    try {
+      final response = await esp32Service.startExperiment();
+
+      if (!mounted) return;
+
+      setState(() {
+        if (response.statusCode == 200) {
+          isExperimentRunning = true;
+          logController.text += '\n[Experiment]: Attack started';
+        } else {
+          logController.text +=
+              '\n[Experiment]: Start failed (${response.statusCode})';
+        }
+      });
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        logController.text += '\n[Experiment]: Erro: $e';
+      });
+    } finally {
+      if (mounted) {
+        setState(() => isLoading = false);
+      }
+    }
+  }
+
+  Future<void> stopExperiment() async {
+    if (!isExperimentRunning || isLoading) return;
+
+    setState(() => isLoading = true);
+
+    try {
+      final response = await esp32Service.stopExperiment();
+
+      if (!mounted) return;
+
+      setState(() {
+        if (response.statusCode == 200) {
+          isExperimentRunning = false;
+          logController.text += '\n[Experiment]: Attack stopped';
+        } else {
+          logController.text +=
+              '\n[Experiment]: Stop failed (${response.statusCode})';
+        }
+      });
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        logController.text += '\n[Experiment]: Erro: $e';
+      });
+    } finally {
+      if (mounted) {
+        setState(() => isLoading = false);
+      }
+    }
+  }
+
+
+  Future<void> openSequencePerturbationDialog() async {
+    if (isExperimentRunning) return;
+
+    final result = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => SequencePerturbationDialog(
+        esp32Service: esp32Service,
+      ),
+    );
+
+    if (!mounted) return;
+
+    if (result == true) {
+      setState(() {
+        isExperimentConfigured = true;
       });
     }
   }
@@ -165,83 +215,47 @@ class _UDSControlState extends State<UDSControl> {
   
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.all(16.0),
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(20),
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          TextField(
+          ConnectionSection(
             controller: ipController,
-            decoration: InputDecoration(labelText: "ESP32 IP Address"),
           ),
-          Row(
-            children: [
-              ElevatedButton(
-                onPressed: isRunning
-                    ? null
-                    : () => startUDSRequests(ipController.text),
-                child: Text("Start"),
-              ),
-              SizedBox(width: 10),
-              ElevatedButton(
-                onPressed: !isRunning
-                    ? null
-                    : () => stopUDSRequests(ipController.text),
-                child: Text("Stop"),
-              ),
-            ],
+
+          const SizedBox(height: 25),
+
+          UdsControls(
+            isRunning: isRunning,
+            onStart: startUDSRequests,
+            onStop: stopUDSRequests,
+            onStartFlash: restartFlash,
           ),
-          SizedBox(height: 10),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: DropdownButton<String>(
-              value: selectedRequest,
-              onChanged: (String? newValue) {
-                setState(() {
-                  selectedRequest = newValue!;
-                });
-              },
-              items: udsRequests.map<DropdownMenuItem<String>>((String value) {
-                return DropdownMenuItem<String>(
-                  value: value,
-                  child: Text(value),
-                );
-              }).toList(),
-            ),
+
+          const SizedBox(height: 25),
+          const Divider(),
+          const SizedBox(height: 15),
+
+          AttackConfigurationSection(
+            isConfigured: isExperimentConfigured,
+            onConfigure: openSequencePerturbationDialog,
           ),
-          Row(
-            children: [
-              ElevatedButton(
-                onPressed: () {
-                  sendUDSRequest(ipController.text, selectedRequest);
-                },
-                child: Text("Send Request"),
-              ),
-            ],
-          ),
-          SizedBox(height: 10),
-          Expanded(
-            child: SingleChildScrollView(
-              child: TextField(
-                controller: logController,
-                maxLines: null,
-                decoration: InputDecoration(labelText: "Log"),
-                readOnly: true,
-              ),
-            ),
-          ),
-          Row (
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              ElevatedButton(
-                onPressed: () {
-                  // clearLog(ipController.text);
-                },
-                child: Text("Clear Log"),
-              ),
-            ],
+
+          const SizedBox(height: 25),
+          const Divider(),
+          const SizedBox(height: 15),
+
+          ExperimentControls(
+            isConfigured: isExperimentConfigured,
+            isRunning: isExperimentRunning,
+            isLoading: isLoading,
+            onStart: startExperiment,
+            onStop: stopExperiment,
           ),
         ],
       ),
     );
   }
+
 }

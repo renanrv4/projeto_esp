@@ -3,8 +3,8 @@
 
 enum LogLabel : uint8_t {
     LABEL_NORMAL = 0,
-    LABEL_ATTACK = 1,
-    LABEL_FAULT  = 2
+    LABEL_SEQ_PERTURB = 1,
+    LABEL_FAULT = 2
 };
 
 struct CANLogBin {
@@ -17,15 +17,17 @@ struct CANLogBin {
 
 String convertDecimalToHex(long int decimalNumber);
 String convertBytesToString(const byte* data, size_t length);
+String printLogRow(CANLogBin entry);
+void logAttackEvent(CANLogBin entry);
 
-void sendMessage(const long id, byte* data, byte len, const char* description, String labelClass="NORMAL");
+void sendMessage(const long id, byte* data, byte len, const char* description, uint8_t labelClass=LABEL_NORMAL);
 
 void sendIdentificationCodeRequest(); //line 01
-void sendTesterPresent(); //line 03
+void sendTesterPresent(uint8_t labelClass=LABEL_NORMAL); //line 03
 void sendReadDataByIdentifierVINCurrent(); //line 13
 void sendReadDataByIdentifierVIN(); //line 18
 void sendFlowControl(); // line 20
-void sendExtendedDiagnosticSessionRequest();
+void sendExtendedDiagnosticSessionRequest(uint8_t labelClass=LABEL_NORMAL);
 void sendControlDTCSettingRequest(); //line 26
 void sendCommunicationControlNoRxNoTxRequest(); //line 27
 void sendProgrammingDiagnosticSessionRequest(); //line 28
@@ -51,13 +53,10 @@ void sendECUReset(); //line 139666
 
 //bool udsIsBlockAcked();
 
-// Log queue
-extern QueueHandle_t logQueue;
-
 extern String logBuffer;
 //extern int CS_PIN;
 extern MCP_CAN CAN;
 extern SemaphoreHandle_t canMutex;
 extern unsigned long startTime;
-
+extern File logFile;
 #endif

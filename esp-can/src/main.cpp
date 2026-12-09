@@ -10,6 +10,9 @@
 #include "OTA.h"
 #include "uds_services.h"
 
+#include "attack_types.h"
+#include "attack_types/sequence_perturbation.h"
+
 const char* ssid = "RENAN97";
 const char* password = "renan123";
 
@@ -42,6 +45,7 @@ bool alreadyDownloaded = false;
 volatile uint8_t ackBlock = 0;
 
 volatile bool flashInProgress = false;
+volatile bool sessionValid = false;
 bool ecuBusyProcessing = false;
 bool blockAckReceived = false;
 
@@ -80,8 +84,17 @@ typedef enum FlashState {
     FS_ECU_RESET,
     FS_DONE
 } FlashState;
+FlashState flashState = FS_WRITE_SW_FP;
 
 unsigned long lastFlush = 0;
+
+// =================== Attack informations =====================
+volatile AttackTypes attackMode = ATTACK_NONE;
+QueueHandle_t attackEventQueue;
+
+ExperimentConfig currentExperiment;
+bool experimentConfigured = false;
+bool experimentRunning = false;
 
 // ================== CAN Receive ==================
 void receiveCANMessage(String labelClass="NORMAL") {
@@ -95,22 +108,18 @@ void receiveCANMessage(String labelClass="NORMAL") {
             float relativeTime = (millis() - startTime) / 1000.0;
             String dataHex = "";
             String dataComp = "";
-            Serial.print("Received: ");
             logBuffer += "Received: ";
             for (int i = 0; i < len; i++) {
                 if(rxBuf[i] < 0x10) { dataHex += "0"; }
                 dataHex += String(rxBuf[i], HEX);
                 dataComp += String(rxBuf[i], HEX) + " ";
                 if(i < len - 1) { dataHex += " "; }
-                Serial.print(rxBuf[i], HEX);
-                Serial.print(" ");
                 logBuffer += String(rxBuf[i], HEX) + " ";
             }
-            Serial.println();
             output = logBuffer;
             
             //===================================================================
-            // Se output.indexOf não funcionar usar dataComp == "String"
+            // Se output.indexOf não funcionar usar dataComp == "String"       //
             //===================================================================
 
             // === State transitions ===
@@ -123,6 +132,7 @@ void receiveCANMessage(String labelClass="NORMAL") {
             }
             if(output.indexOf("2 67 2") >= 0) {
                 //Serial.println("BCM ECU unlocked!");
+                sessionValid = true;
                 unlocked = true;
             }
             if(output.indexOf("3 6e f1 84") > 0) swFingerprint = true;
@@ -134,12 +144,10 @@ void receiveCANMessage(String labelClass="NORMAL") {
             // --- TransferData Positive Response (ACK per block) ---//
             if (len >= 3 && rxBuf[1] == 0x76) {
                 ackBlock = rxBuf[2];
-                Serial.print("✅ ECU ACK block: "); 
-                Serial.println(ackBlock, HEX);
                 blockAckReceived = true;
             }
             
-            // --- Log CAN message ---
+            // --- Log CAN message --- 
             CANLogBin entry;
             entry.timestamp = relativeTime;
             entry.canId = rxId;
@@ -147,9 +155,7 @@ void receiveCANMessage(String labelClass="NORMAL") {
             memcpy(entry.data, rxBuf, len);
             entry.label = LABEL_NORMAL;
 
-            if (xQueueSend(logQueue, &entry, 0) != pdTRUE) {
-                droppedLogs++;
-            }
+            Serial.println(printLogRow(entry));
 
             if(rxBuf[0] == 0x01 && rxBuf[1] == 0x77) exited = true;
 
@@ -161,6 +167,10 @@ void receiveCANMessage(String labelClass="NORMAL") {
 
             if(rxBuf[0] == 0x02 && rxBuf[1] == 0x51 && rxBuf[2] == 0x01) reset = true;
             
+            if (rxBuf[0] == 0x03 && rxBuf[1] == 0x7F && rxBuf[2] == 0x36 && rxBuf[3] == 0x33) {
+                sessionValid = false;
+                unlocked = false;
+            }
         }
     }
 }
@@ -180,8 +190,8 @@ void sendUDSBlock(uint8_t* data, size_t len, uint8_t blockCounter) {
     memset(&frame[4 + firstData], 0x00, 4 - firstData); 
     sendMessage(0x18DA40F1, frame, 8, "UDS First Frame"); 
     //Serial.printf("Block %u - Sent First Frame: ", blockCounter); 
-    for (int i = 0; i < 8; i++) Serial.printf("%02X ", frame[i]); 
-    Serial.println(); 
+    /* for (int i = 0; i < 8; i++) Serial.printf("%02X ", frame[i]); 
+    Serial.println(); */ 
     offset += firstData; 
     //sendFlowControl(); 
     // ---- Consecutive Frames ---- 
@@ -196,7 +206,6 @@ void sendUDSBlock(uint8_t* data, size_t len, uint8_t blockCounter) {
         offset += chunk; 
         seq++; 
     } 
-    Serial.printf("✅ Finished sending Block %u (%u bytes)\n", blockCounter, len); 
 }
 
 bool sendTransferBlock(const char* path)
@@ -205,7 +214,6 @@ bool sendTransferBlock(const char* path)
     if (blockCounter == 1) {
         transferFile = SPIFFS.open(path, "r");
         if (!transferFile) {
-            Serial.println("❌ Cannot open firmware file");
             return false;
         }
         flashInProgress = true;
@@ -215,12 +223,9 @@ bool sendTransferBlock(const char* path)
         return false;
     }
 
-
     // Load next block
     memset(buffer, 0xFF, sizeof(buffer));
     size_t bytesRead = transferFile.read(buffer, sizeof(buffer));
-
-    Serial.printf("📦 Sending block %u (%u bytes)\n", blockCounter, bytesRead);
 
     blockAckReceived = false;
 
@@ -248,6 +253,35 @@ void canTask(void *pvParameters) {
 bool udsIsBlockAcked() {
     return true;
 }
+/*
+void attackTask(void *pvParameters) {
+    for (;;) {
+        switch (attackMode) {
+            case ATTACK_SEQUENCE_PERTURBATION:
+            if(startRequests && unlocked && flashInProgress) {
+                // Send TesterPresent and DiagnosticSessionRequest to perturb the sequence
+                // choose randomly between the two
+                if(random(0, 2) == 0) {
+                    if(xSemaphoreTake(canMutex, portMAX_DELAY)) {
+                        sendTesterPresent(LABEL_SEQ_PERTURB); // Label SEQ_PERTURB
+                            xSemaphoreGive(canMutex);
+                        }
+                    } else {
+                        if(xSemaphoreTake(canMutex, portMAX_DELAY)) {
+                            sendExtendedDiagnosticSessionRequest(LABEL_SEQ_PERTURB); // Label SEQ_PERTURB
+                            xSemaphoreGive(canMutex);
+                        }
+                    }
+                }
+                vTaskDelay(500 / portTICK_PERIOD_MS);
+                break;
+                case ATTACK_NONE:
+                vTaskDelay(200 / portTICK_PERIOD_MS);
+                break;
+            }
+        }
+    }
+*/
 
 // ================== Unlock Task ==================
 void unlockTask(void *pvParameters) {
@@ -266,7 +300,6 @@ void unlockTask(void *pvParameters) {
 
             // -----------------------------------------------------------
             case UNLOCK_IDLE:
-                Serial.println("[STATE] UNLOCK_IDLE");
                 state = UNLOCK_EXT_DIAG_SESSION;
                 break;
 
@@ -279,7 +312,6 @@ void unlockTask(void *pvParameters) {
                     }
                     vTaskDelay(1000 / portTICK_PERIOD_MS);
                 } else {
-                    Serial.println("[STATE] ExtendedDiagnosticSession OK");
                     state = UNLOCK_PROG_SESSION;
                 }
                 break;
@@ -293,7 +325,6 @@ void unlockTask(void *pvParameters) {
                     }
                     vTaskDelay(1000 / portTICK_PERIOD_MS);
                 } else {
-                    Serial.println("[STATE] ProgrammingSession OK");
                     state = UNLOCK_REQ_SEED;
                 }
                 break;
@@ -307,7 +338,6 @@ void unlockTask(void *pvParameters) {
                     }
                     vTaskDelay(1000 / portTICK_PERIOD_MS);
                 } else {
-                    Serial.println("[STATE] Seed received");
                     state = UNLOCK_SEND_KEY;
                 }
                 break;
@@ -317,7 +347,6 @@ void unlockTask(void *pvParameters) {
                 if (!keySent) {
 
                     key = sendSeedToDllServer(seed);
-                    Serial.printf("Calculated key: %u\n", key);
 
                     if (xSemaphoreTake(canMutex, portMAX_DELAY)) {
                         sendKey(key);
@@ -329,10 +358,8 @@ void unlockTask(void *pvParameters) {
                 }
 
                 if (unlocked) {
-                    Serial.println("ECU successfully unlocked!");
                     state = UNLOCK_DONE;
                 } else {
-                    Serial.println("ECU unlock failed — retrying...");
                     keySent = false;
                     recSeed = false; // force a new seed request
                     state = UNLOCK_REQ_SEED;
@@ -341,8 +368,7 @@ void unlockTask(void *pvParameters) {
 
             // -----------------------------------------------------------
             case UNLOCK_DONE:
-                Serial.println("[STATE] UNLOCK DONE — suspending task.");
-                vTaskSuspend(NULL);  // Unlock process ends
+                state = UNLOCK_IDLE; unlocked = true;
                 break;
         }
 
@@ -360,7 +386,6 @@ void testerPresentTask(void *param) {
             if (xSemaphoreTake(canMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
                 sendTesterPresent();
                 xSemaphoreGive(canMutex);
-                Serial.println("🟢 Sent Tester Present");
             }
         }
         vTaskDelay(intervalMs / portTICK_PERIOD_MS);
@@ -371,11 +396,15 @@ void testerPresentTask(void *param) {
 // ================== Flash Task ==================
 
 
-void flashTask(void *pvParameters) {
+void flashTask(void *pvParameters) {  
 
-    FlashState flashState = FS_WRITE_SW_FP;
     for (;;) 
-    {
+    {   
+        if (!sessionValid) {
+            flashState = FS_WRITE_SW_FP; // ou reset total
+            vTaskDelay(100 / portTICK_PERIOD_MS);
+            continue;
+        }
         if (startRequests && unlocked) 
         {
             switch (flashState)
@@ -473,7 +502,6 @@ void flashTask(void *pvParameters) {
                 case FS_TRANSFER_WAIT_ACK:
 
                 if (blockAckReceived) {
-
                     blockAckReceived = false;
 
                     // Check EOF NOW
@@ -488,7 +516,7 @@ void flashTask(void *pvParameters) {
 
                     // Correct UDS block number increment (0..255)
                     blockCounter++;
-
+                    
                     flashState = FS_TRANSFER_DATA;
                 }
                 break;
@@ -557,7 +585,6 @@ void flashTask(void *pvParameters) {
 
                 // ======================================================
                 case FS_DONE:
-                    Serial.println("Firmware update process completed.");
                     logBuffer += "Firmware update process completed.\n";
                     vTaskSuspend(NULL);
                     break;
@@ -568,6 +595,36 @@ void flashTask(void *pvParameters) {
     }
 }
 
+// ======== Start Flash ========
+void startFlash() {
+    // Reset all flags and states
+    swFingerprint = false;
+    appFingerprint = false;
+    erased = false;
+    routineChecked = false;
+    downloadRequest = false;
+    checksumOk = false;
+    finalDep = false;
+    exited = false;
+    reset = false;
+    alreadyDownloaded = false;
+    logBuffer = "";
+    output = "";
+    recEDS = false;
+    recProg = false;
+    recSeed = false;
+    unlocked = false;
+
+    blockCounter = 1;
+    allDataTransferred = false;
+    flashInProgress = false;
+    blockAckReceived = false;
+
+    if (transferFile) {
+        transferFile.close();
+    }
+    flashState = FS_WRITE_SW_FP;
+}
 
 // ================== Setup ==================
 void setup() {
@@ -585,53 +642,173 @@ void setup() {
     CAN.setMode(MCP_NORMAL);
     pinMode(CAN_INT_PIN, INPUT);
 
-    logQueue = xQueueCreate(128, sizeof(CANLogBin));
-    if(logQueue == NULL) {
-        Serial.println("Error creating log queue");
-        while(1);
+    attackEventQueue = xQueueCreate(10, sizeof(AttackEvent));
+
+    if (!SPIFFS.begin()) { SPIFFS.format(); SPIFFS.begin(); }
+
+    File test = SPIFFS.open("/firmware.bin", "r");
+    if (!test) {
+        Serial.println("Arquivo NÃO encontrado");
+    } else {
+        Serial.printf("Arquivo encontrado! Tamanho: %d bytes\n", test.size());
+        test.close();
     }
 
-    server.on("/start", HTTP_GET, []() { startRequests = true; startOTAUpdate = false; startTime = millis(); server.send(200, "text/plain", "UDS requests started"); });
+    /*
+    if(!SPIFFS.exists("/attack_events.csv")) {
+        File file = SPIFFS.open("/attack_events.csv", FILE_WRITE);
+        if(file) {
+            file.println("timestamp_s,label,can_id");
+            file.close();
+        } else {
+            Serial.println("Failed to create attack_events.csv");
+        }
+    }
+    */
+
+    server.on("/start", HTTP_GET, []() { startRequests = true; startOTAUpdate = false; startTime = millis(); server.send(200, "text/plain", "UDS requests started"); Serial.println("Timestamp,CanID,DLC,Data,Label"); });
     server.on("/stop", HTTP_GET, []() { startRequests = false; startOTAUpdate = false; server.send(200, "text/plain", "UDS requests stopped"); });
     // server.on("/log", HTTP_GET, []() { server.send(200, "text/plain", logBuffer); });
     // server.on("/clear_log", HTTP_GET, []() { logBuffer = ""; canLog.clear(); server.send(200, "text/plain", "Log cleared"); });
     server.on("/ota_update", HTTP_GET, []() { urlUpdate = server.arg("url_update"); startRequests = false; startOTAUpdate = true; server.send(200, "text/plain", "Starting OTA Update for version: " + urlUpdate); });
-    server.on("/structured_log", HTTP_GET, []() {
-        CANLogBin entry;
-        if (xQueueReceive(logQueue, &entry, 0) == pdTRUE) {
-            String json = "{";
-            json += "\"timestamp\":" + String(entry.timestamp, 6) + ",";
-            json += "\"canId\":\"0x" + String(entry.canId, HEX) + "\",";
-            json += "\"dlc\":" + String(entry.dlc) + ",";
-            json += "\"data\":\"";
-            
-            for (int i = 0; i < entry.dlc; i++) {
-                if (entry.data[i] < 0x10) json += "0";
-                json += String(entry.data[i], HEX);
-                if (i < entry.dlc - 1) json += " ";
-            }
-            
-            json += "\",";
-            json += "\"label\":" + String(entry.label);
-            json += "}";
-            server.send(200, "application/json", json);
+    
+    // --- Adicionar futuramente mais requests de ataques ---
+    
+    /*
+    server.on("/attack", HTTP_GET, []() {
+        String mode = server.arg("mode");
+        if (mode == "seq_pertubation") {
+            attackMode = ATTACK_SEQUENCE_PERTURBATION;
         } else {
-            server.send(204);
+            attackMode = ATTACK_NONE;
         }
+        server.send(200, "text/plain", "Attack mode set to: " + mode);
     });
+    */
+    
+    // --- Endpoints para controle de flash (para testes) ---
+    server.on("/start_flash", HTTP_GET, []() {
+        startFlash(); server.send(200, "text/plain", "Flash process started");
+    });
+    
+    server.on("/demo", HTTP_GET, []() {
+        String cmd = server.arg("cmd");
+        if(cmd == "extended") {
+            sendExtendedDiagnosticSessionRequest();
+        }
+        if(cmd == "programming") {
+            sendProgrammingDiagnosticSessionRequest();
+        }
+        if(cmd == "seed") {
+            sendSecurityRequestSeed();
+        }
+        server.send(200,"text/plain","Sent");
+    });
+
+    server.on("/experiment/configure", HTTP_POST, []() {
+        if(experimentRunning) {
+            server.send(400, "text/plain", "Experiment is already running. Stop it before configuring a new one.");
+            return;
+        }
+        StaticJsonDocument<256> doc;
+        DeserializationError error = deserializeJson(doc, server.arg("plain"));
+        if (error) {
+            server.send(400, "text/plain", "Invalid JSON");
+            return;
+        }
+        uint8_t attackType = doc["attackType"];
+        if(attackType > ATTACK_LOW_AND_SLOW_DOS) {
+            server.send(400, "text/plain", "Invalid attack type");
+            return;
+        }
+        if (!doc["scenario"].is<uint8_t>() || !doc["duration"].is<uint32_t>() || !doc["interval"].is<uint32_t>() || !doc["reproducible"].is<bool>()) {
+            server.send(400, "application/json", "{\"error\":\"Missing or invalid scenario fields\"}");
+            return;
+        }
+
+        uint8_t scenario = doc["scenario"];
+
+        if (scenario > SP_TEMPORAL_DISRUPTION) {
+            server.send(400, "application/json", "{\"error\":\"Invalid scenario\"}");
+            return;
+        }
+
+        ExperimentConfig newExperiment;
+
+        newExperiment.experimentId = doc["experimentId"];
+        newExperiment.run = doc["run"];
+        newExperiment.randomSeed = doc["randomSeed"];
+        newExperiment.attackType = static_cast<AttackTypes>(attackType);
+
+        SequencePerturbationConfig newSPConfig;
+
+        newSPConfig.scenario = static_cast<SequencePerturbationScenario>(scenario);
+
+        newSPConfig.duration = doc["duration"];
+        newSPConfig.interval = doc["interval"];
+        newSPConfig.reproducible = doc["reproducible"];
+
+        if (!configureSequencePerturbation(newSPConfig)) {
+            server.send(400, "application/json", "{\"error\":\"Failed to configure scenario\"}");
+            return;
+        }
+
+        currentExperiment = newExperiment;
+        experimentConfigured = true;
+
+        server.send(200, "application/json", "{\"status\":\"configured\"}");
+
+        // manter enquanto testa
+        Serial.printf(
+            "Experiment configured: ID=%lu, Run=%lu\n",
+            (unsigned long)currentExperiment.experimentId,
+            (unsigned long)currentExperiment.run
+        );
+    }); 
+
+    server.on("/experiment/start", HTTP_POST, []() {
+        if (!experimentConfigured) {
+            server.send(400, "text/plain", "Experiment not configured");
+            return;
+        }
+        if (experimentRunning) {
+            server.send(400, "text/plain", "Experiment already running");
+            return;
+        }
+
+        if(currentExperiment.randomSeed != 0) {
+            randomSeed(currentExperiment.randomSeed);
+        }
+
+        startSequencePerturbation();
+        experimentRunning = true;
+
+        server.send(200, "text/plain", "Experiment started");
+    });
+
+    server.on("/experiment/stop", HTTP_POST, []() {
+        if (!experimentRunning) {
+            server.send(400, "text/plain", "Experiment not running");
+            return;
+        }
+
+        stopSequencePerturbation();
+        experimentRunning = false;
+
+        server.send(200, "text/plain", "Experiment stopped");
+    });
+
     server.begin();
 
-    // --- Adicionar futuramente requests de ataques ---
 
     canMutex = xSemaphoreCreateMutex();
 
     // Start FreeRTOS tasks
     xTaskCreatePinnedToCore(canTask, "CAN Task", 8192, NULL, 2, NULL, 0);
     xTaskCreatePinnedToCore(unlockTask, "Unlock Task", 8192, NULL, 2, NULL, 1);
+    //xTaskCreatePinnedToCore(attackTask, "Attack Task", 8192, NULL, 2, NULL, 1);
     //xTaskCreatePinnedToCore(testerPresentTask, "Tester Present", 4096, NULL, 2, NULL, 1);
     xTaskCreatePinnedToCore(flashTask, "Flash Task", 16384, NULL, 2, NULL, 1);
-    
-
 
   }
 
@@ -649,8 +826,9 @@ void loop() {
   }*/
   /*if(startRequests) {
     startOTAUpdate = false; server.send(200, "text/plain", "UDS requests started");
-  }*/
-  // Small delay to yield CPU to FreeRTOS tasks
+    Serial.println("UDS requests started");
+  } */
+  // Small delay to yield CPU to FreeRTOS tasks] 
   vTaskDelay(50 / portTICK_PERIOD_MS);
 }
 
