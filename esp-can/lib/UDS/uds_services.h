@@ -1,12 +1,10 @@
 #ifndef UDS_H
 #define UDS_H
 
-#define RAM_LOG_SIZE 32
-
 enum LogLabel : uint8_t {
     LABEL_NORMAL = 0,
-    LABEL_ATTACK = 1,
-    LABEL_FAULT  = 2
+    LABEL_SEQ_PERTURB = 1,
+    LABEL_FAULT = 2
 };
 
 struct CANLogBin {
@@ -17,23 +15,19 @@ struct CANLogBin {
     uint8_t label;        // 1 byte
 } __attribute__((packed));
 
-extern CANLogBin ramLog[RAM_LOG_SIZE];
-extern volatile uint8_t ramLogIndex;
-extern volatile uint8_t ramLogCount;
-
-void addToRamLog(const CANLogBin& entry);
-void flushRamLogToSPIFFS();
 String convertDecimalToHex(long int decimalNumber);
 String convertBytesToString(const byte* data, size_t length);
+String printLogRow(CANLogBin entry);
+void logAttackEvent(CANLogBin entry);
 
-void sendMessage(const long id, byte* data, byte len, const char* description, String labelClass="NORMAL");
+void sendMessage(const long id, byte* data, byte len, const char* description, uint8_t labelClass=LABEL_NORMAL);
 
 void sendIdentificationCodeRequest(); //line 01
-void sendTesterPresent(); //line 03
+void sendTesterPresent(uint8_t labelClass=LABEL_NORMAL); //line 03
 void sendReadDataByIdentifierVINCurrent(); //line 13
 void sendReadDataByIdentifierVIN(); //line 18
 void sendFlowControl(); // line 20
-void sendExtendedDiagnosticSessionRequest();
+void sendExtendedDiagnosticSessionRequest(uint8_t labelClass=LABEL_NORMAL);
 void sendControlDTCSettingRequest(); //line 26
 void sendCommunicationControlNoRxNoTxRequest(); //line 27
 void sendProgrammingDiagnosticSessionRequest(); //line 28
@@ -44,7 +38,6 @@ void sendKey(String key);
 void writeDataByIdAppSwFingerprint(); //line 35
 void writeDataByIdAppDataFingerprint(); //line 42
 void sendRoutineControleEraseMemory(); //line 49
-void sendTesterPresent();
 void sendRoutineControlCheckRoutine(); //line 75
 void sendDownloadRequest(); //line 77
 //void sendStartTransferData(); //line 81
@@ -64,7 +57,6 @@ extern String logBuffer;
 //extern int CS_PIN;
 extern MCP_CAN CAN;
 extern SemaphoreHandle_t canMutex;
-extern SemaphoreHandle_t logMutex;
 extern unsigned long startTime;
-
+extern File logFile;
 #endif

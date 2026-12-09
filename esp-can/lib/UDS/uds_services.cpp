@@ -3,7 +3,6 @@
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
 #include "SPIFFS.h"
-#include <vector>
 #include "uds_services.h"
 
 #define CHUNK_SIZE 2048
@@ -16,55 +15,17 @@ const long FUNC_REQUEST_ID = 0x18DA40F1;
 const long PHYS_REQUEST_ID = 0x18DA40F1;
 const long PHYS_RESPONSE_ID = 0x18DAF140;
 
-CANLogBin ramLog[RAM_LOG_SIZE];
-volatile uint8_t ramLogIndex = 0;
-volatile uint8_t ramLogCount = 0;
-
 extern uint8_t ackBlock;
 
 String logBuffer = "";
 const int CS_PIN = 4;
 MCP_CAN CAN(CS_PIN);
 SemaphoreHandle_t canMutex;
-SemaphoreHandle_t logMutex;
+File logFile;
 
 unsigned long startTime;
 
 // ================== UTILITIES ==================
-void addToRamLog(const CANLogBin& entry) {
-    if (xSemaphoreTake(logMutex, portMAX_DELAY)) {
-        ramLog[ramLogIndex] = entry;
-        ramLogIndex = (ramLogIndex + 1) % RAM_LOG_SIZE;
-        if (ramLogCount < RAM_LOG_SIZE)
-            ramLogCount++;
-        xSemaphoreGive(logMutex);
-    }
-}
-
-void flushRamLogToSPIFFS() {
-    if (!xSemaphoreTake(logMutex, portMAX_DELAY)) return;
-
-    if (ramLogCount == 0) {
-        xSemaphoreGive(logMutex);
-        return;
-    }
-
-    File f = SPIFFS.open("/can.bin", FILE_APPEND);
-    if (!f) {
-        xSemaphoreGive(logMutex);
-        return;
-    }
-
-    uint8_t start = (ramLogIndex + RAM_LOG_SIZE - ramLogCount) % RAM_LOG_SIZE;
-    for (uint8_t i = 0; i < ramLogCount; i++) {
-        uint8_t idx = (start + i) % RAM_LOG_SIZE;
-        f.write((uint8_t*)&ramLog[idx], sizeof(CANLogBin));
-    }
-    f.close();
-    ramLogCount = 0;
-    xSemaphoreGive(logMutex);
-}
-
 String convertDecimalToHex(long int decimalNumber) {
     long int remainder,quotient;
     int i=1,j,temp;
@@ -104,28 +65,55 @@ String convertBytesToString(const byte* data, size_t length) {
     return result;
 }
 
-void sendMessage(const long id, byte* data, byte len, const char* description, String labelClass) {
-    String requestString = convertBytesToString(data, len);
-    if (CAN.sendMsgBuf(id, 1, len, data) == CAN_OK) {
-        logBuffer += String("Sent: ") + description + "\n";
-        CANLogBin entry;
-        entry.timestamp = (millis() - startTime) / 1000.0;
-        entry.canId = id;
-        entry.dlc = len;
-        memcpy(entry.data, data, len);
-        entry.label = LABEL_NORMAL;
-        addToRamLog(entry);
-    } else {
-        logBuffer += String("Error: Failed to send ") + description + "\n";
-        CANLogBin entry;
-        entry.timestamp = (millis() - startTime) / 1000.0;
-        entry.canId = id;
-        entry.dlc = 0;
-        memset(entry.data, 0, 8);
-        entry.label = LABEL_FAULT;
-        addToRamLog(entry);
+String printLogRow(CANLogBin entry) {
+    String printStr = String(entry.timestamp) + ",0x" + String(entry.canId, HEX) + "," + String(entry.dlc) + ",";
+    for(int i = 0; i < entry.dlc; i++) {
+        printStr += String(entry.data[i], HEX);
+        if(i < entry.dlc - 1) { printStr += " "; }
     }
+    printStr += "," + String(entry.label);
+    return printStr;
 }
+
+/*
+void logAttackEvent(CANLogBin entry) {
+    File file = SPIFFS.open("/attack_events.csv", FILE_APPEND);
+    
+    if(!file) {
+        Serial.println("Failed to open attack_events.csv for writing");
+        return;
+    }
+    
+    file.printf(
+        "%.3f,%u,0x%lX\n",
+        entry.timestamp,
+        entry.label,
+        (unsigned long)entry.canId
+    );
+    
+    file.close();
+}
+*/
+
+void sendMessage(const long id, byte* data, byte len, const char* description, uint8_t labelClass) {
+    CANLogBin entry;
+    entry.timestamp = (millis() - startTime) / 1000.0;
+    entry.canId = id;
+    entry.dlc = len;
+    memcpy(entry.data, data, len);
+    entry.label = labelClass;
+    if (CAN.sendMsgBuf(id, 1, len, data) != CAN_OK) {
+        entry.label = LABEL_FAULT;
+    }
+    Serial.println(printLogRow(entry));
+    /*
+    if (labelClass != LABEL_NORMAL && labelClass != LABEL_FAULT) {
+        logAttackEvent(entry);
+    }
+    */
+}
+
+// ================== UDS SERVICES ==================
 
 void sendIdentificationCodeRequest() {
     /**
@@ -159,9 +147,9 @@ void sendFlowControl() {
     sendMessage(PHYS_REQUEST_ID, udsRequestData, sizeof(udsRequestData), "Send Flow Control");
 }
 
-void sendExtendedDiagnosticSessionRequest() {
+void sendExtendedDiagnosticSessionRequest(uint8_t labelClass) {
     byte udsRequestData[] = {0x02, 0x10, 0x01};
-    sendMessage(PHYS_REQUEST_ID, udsRequestData, sizeof(udsRequestData), "Extended Diagnostic Session Control");
+    sendMessage(PHYS_REQUEST_ID, udsRequestData, sizeof(udsRequestData), "Extended Diagnostic Session Control", labelClass);
 }
 
 void sendControlDTCSettingRequest() {
@@ -228,9 +216,9 @@ void sendRoutineControleEraseMemory() {
     sendMessage(PHYS_REQUEST_ID, udsRequestData_CF, sizeof(udsRequestData_CF), "Send Flash Erase");  
 }
 
-void sendTesterPresent() {
+void sendTesterPresent(uint8_t labelClass) {
     byte udsRequestData[] = {0x02, 0x3E, 0x80, 0x55, 0x55, 0x55, 0x55, 0x55};
-    sendMessage(FUNC_REQUEST_ID, udsRequestData, sizeof(udsRequestData), "Tester Present");
+    sendMessage(FUNC_REQUEST_ID, udsRequestData, sizeof(udsRequestData), "Tester Present", labelClass);
 }
 
 void sendRoutineControlCheckRoutine() {
@@ -314,10 +302,10 @@ String sendSeedToDllServer(String seed) {
     if (!error) {
       key = doc["key"].as<String>();
     } else {
-      Serial.println("JSON parse error: " + String(error.c_str()));
+      // Serial.println("JSON parse error: " + String(error.c_str()));
     }
   } else {
-    Serial.println("HTTP GET failed");
+    // Serial.println("HTTP GET failed");
   }
 
   http.end();
