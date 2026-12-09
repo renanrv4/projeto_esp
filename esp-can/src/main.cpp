@@ -120,6 +120,7 @@ void receiveCANMessage(String labelClass="NORMAL") {
             
             //===================================================================
             // Se output.indexOf não funcionar usar dataComp == "String"       //
+            // Se output.indexOf não funcionar usar dataComp == "String"       //
             //===================================================================
 
             // === State transitions ===
@@ -641,6 +642,8 @@ void setup() {
     }
     CAN.setMode(MCP_NORMAL);
     pinMode(CAN_INT_PIN, INPUT);
+
+    if (!SPIFFS.begin()) { SPIFFS.format(); SPIFFS.begin(); }
 
     attackEventQueue = xQueueCreate(10, sizeof(AttackEvent));
 
