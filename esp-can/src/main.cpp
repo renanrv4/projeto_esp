@@ -120,7 +120,6 @@ void receiveCANMessage(String labelClass="NORMAL") {
             
             //===================================================================
             // Se output.indexOf não funcionar usar dataComp == "String"       //
-            // Se output.indexOf não funcionar usar dataComp == "String"       //
             //===================================================================
 
             // === State transitions ===
