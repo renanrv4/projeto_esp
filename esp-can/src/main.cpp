@@ -9,9 +9,12 @@
 #include <ArduinoJson.h>
 #include "OTA.h"
 #include "uds_services.h"
+#include "flash_state.h"
 
 #include "attack_types.h"
+#include "experiment_manager.h"
 #include "attack_types/sequence_perturbation.h"
+#include "attack_types/service_history.h"
 
 const char* ssid = "RENAN97";
 const char* password = "renan123";
@@ -69,21 +72,6 @@ typedef enum {
     UNLOCK_DONE
 } UnlockState;
 
-typedef enum FlashState {
-    FS_WRITE_SW_FP = 0,
-    FS_WRITE_APP_FP,
-    FS_ERASE_MEMORY,
-    FS_CHECK_ERASE,
-    FS_DOWNLOAD_REQUEST,
-    FS_TRANSFER_DATA,
-    FS_TRANSFER_SEND,
-    FS_TRANSFER_WAIT_ACK,
-    FS_TRANSFER_EXIT,
-    FS_CHECKSUM,
-    FS_CHECK_DEPS,
-    FS_ECU_RESET,
-    FS_DONE
-} FlashState;
 FlashState flashState = FS_WRITE_SW_FP;
 
 unsigned long lastFlush = 0;
@@ -92,8 +80,6 @@ unsigned long lastFlush = 0;
 volatile AttackTypes attackMode = ATTACK_NONE;
 QueueHandle_t attackEventQueue;
 
-ExperimentConfig currentExperiment;
-bool experimentConfigured = false;
 bool experimentRunning = false;
 
 // ================== CAN Receive ==================
@@ -656,6 +642,19 @@ void setup() {
         test.close();
     }
 
+    if (!initializeExperimentManager()) {
+        Serial.println("[ERROR] Failed to initialize Experiment Manager");
+        while (true) {
+            vTaskDelay(pdMS_TO_TICKS(1000));
+        }
+    }
+    if (!initializeServiceHistory()) {
+        Serial.println("[ERROR] Failed to initialize Service History!");
+        while (true) {
+            vTaskDelay(pdMS_TO_TICKS(1000));
+        }
+    }
+
     /*
     if(!SPIFFS.exists("/attack_events.csv")) {
         File file = SPIFFS.open("/attack_events.csv", FILE_WRITE);
@@ -692,112 +691,100 @@ void setup() {
     server.on("/start_flash", HTTP_GET, []() {
         startFlash(); server.send(200, "text/plain", "Flash process started");
     });
-    
-    server.on("/demo", HTTP_GET, []() {
-        String cmd = server.arg("cmd");
-        if(cmd == "extended") {
-            sendExtendedDiagnosticSessionRequest();
-        }
-        if(cmd == "programming") {
-            sendProgrammingDiagnosticSessionRequest();
-        }
-        if(cmd == "seed") {
-            sendSecurityRequestSeed();
-        }
-        server.send(200,"text/plain","Sent");
-    });
 
     server.on("/experiment/configure", HTTP_POST, []() {
-        if(experimentRunning) {
-            server.send(400, "text/plain", "Experiment is already running. Stop it before configuring a new one.");
-            return;
-        }
+
         StaticJsonDocument<256> doc;
+    
         DeserializationError error = deserializeJson(doc, server.arg("plain"));
+    
         if (error) {
-            server.send(400, "text/plain", "Invalid JSON");
+            server.send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
             return;
         }
+    
+        // Verificar campos obrigatórios
+        if (!doc["experimentId"].is<uint32_t>() || !doc["run"].is<uint32_t>() || !doc["randomSeed"].is<uint32_t>() || !doc["attackType"].is<uint8_t>() || !doc["scenario"].is<uint8_t>() || !doc["duration"].is<uint32_t>() || !doc["interval"].is<uint32_t>() || !doc["reproducible"].is<bool>()) {
+            server.send(400, "application/json", "{\"error\":\"Missing or invalid fields\"}");
+            return;
+        }
+    
         uint8_t attackType = doc["attackType"];
-        if(attackType > ATTACK_LOW_AND_SLOW_DOS) {
-            server.send(400, "text/plain", "Invalid attack type");
-            return;
-        }
-        if (!doc["scenario"].is<uint8_t>() || !doc["duration"].is<uint32_t>() || !doc["interval"].is<uint32_t>() || !doc["reproducible"].is<bool>()) {
-            server.send(400, "application/json", "{\"error\":\"Missing or invalid scenario fields\"}");
-            return;
-        }
-
         uint8_t scenario = doc["scenario"];
-
-        if (scenario > SP_TEMPORAL_DISRUPTION) {
-            server.send(400, "application/json", "{\"error\":\"Invalid scenario\"}");
+    
+        // Por enquanto, somente Sequence Perturbation está implementado.
+        if (attackType != ATTACK_SEQUENCE_PERTURBATION) {
+            server.send(400, "application/json", "{\"error\":\"Unsupported attack type\"}");
             return;
         }
-
+    
+        if (doc["experimentId"] == 0 || doc["run"] == 0 || doc["duration"] == 0 || doc["interval"] == 0) {
+            server.send(400, "application/json", "{\"error\":\"Invalid parameter value\"}");
+            return;
+        }
+    
+        // Montar configuração geral
         ExperimentConfig newExperiment;
-
+    
         newExperiment.experimentId = doc["experimentId"];
         newExperiment.run = doc["run"];
         newExperiment.randomSeed = doc["randomSeed"];
         newExperiment.attackType = static_cast<AttackTypes>(attackType);
-
-        SequencePerturbationConfig newSPConfig;
-
-        newSPConfig.scenario = static_cast<SequencePerturbationScenario>(scenario);
-
-        newSPConfig.duration = doc["duration"];
-        newSPConfig.interval = doc["interval"];
-        newSPConfig.reproducible = doc["reproducible"];
-
-        if (!configureSequencePerturbation(newSPConfig)) {
-            server.send(400, "application/json", "{\"error\":\"Failed to configure scenario\"}");
+    
+        // Solicitar configuração ao gerenciador
+        if (newExperiment.attackType == ATTACK_SEQUENCE_PERTURBATION) {
+            // Montar configuração específica
+            SequencePerturbationConfig newSPConfig;
+        
+            newSPConfig.scenario = static_cast<SequencePerturbationScenario>(scenario);
+        
+            newSPConfig.duration = doc["duration"];
+            newSPConfig.interval = doc["interval"];
+            newSPConfig.reproducible = doc["reproducible"];
+            if (!configureSequencePerturbation(newSPConfig)) {
+                server.send(500, "application/json", "{\"error\":\"Failed to apply attack configuration\"}");
+                return;
+            }
+            if (!configureExperiment(newExperiment, executeSequencePerturbation)) {
+                server.send(400, "application/json", "{\"error\":\"Failed to configure experiment\"}");
+                return;
+            }
+            server.send(200, "application/json", "{\"status\":\"configured\"}");
             return;
         }
-
-        currentExperiment = newExperiment;
-        experimentConfigured = true;
-
-        server.send(200, "application/json", "{\"status\":\"configured\"}");
-
-        // manter enquanto testa
+    
         Serial.printf(
-            "Experiment configured: ID=%lu, Run=%lu\n",
-            (unsigned long)currentExperiment.experimentId,
-            (unsigned long)currentExperiment.run
+            "[EXPERIMENT] Configured: ID=%lu, Run=%lu\n",
+            (unsigned long)newExperiment.experimentId,
+            (unsigned long)newExperiment.run
         );
-    }); 
+    
+        server.send(200, "application/json", "{\"status\":\"configured\"}");
+    });
 
     server.on("/experiment/start", HTTP_POST, []() {
-        if (!experimentConfigured) {
+
+        if (getExperimentState() != EXPERIMENT_CONFIGURED) {
             server.send(400, "text/plain", "Experiment not configured");
             return;
         }
-        if (experimentRunning) {
-            server.send(400, "text/plain", "Experiment already running");
+    
+        if (!startExperiment()) {
+            server.send(400, "text/plain", "Unable to start experiment");
             return;
         }
-
-        if(currentExperiment.randomSeed != 0) {
-            randomSeed(currentExperiment.randomSeed);
-        }
-
-        startSequencePerturbation();
-        experimentRunning = true;
-
+    
         server.send(200, "text/plain", "Experiment started");
     });
 
     server.on("/experiment/stop", HTTP_POST, []() {
-        if (!experimentRunning) {
-            server.send(400, "text/plain", "Experiment not running");
+
+        if (!stopExperiment()) {
+            server.send(400, "text/plain", "Experiment is not running");
             return;
         }
-
-        stopSequencePerturbation();
-        experimentRunning = false;
-
-        server.send(200, "text/plain", "Experiment stopped");
+    
+        server.send(200, "text/plain", "Stop requested");
     });
 
     server.begin();
@@ -833,20 +820,3 @@ void loop() {
   // Small delay to yield CPU to FreeRTOS tasks] 
   vTaskDelay(50 / portTICK_PERIOD_MS);
 }
-
-/*
-void turnVehicleOn() { 
-    byte udsRequestData[] = {0x05, 0x31, 0x01, 0x02, 0x00, 0xFF}; 
-    sendMessage(FUNC_REQUEST_ID, udsRequestData, sizeof(udsRequestData), "Diagnostic Session Control"); 
-} 
-    
-void turnLeftBeamLightOn() { 
-    byte udsRequestData[] = {0x05, 0x2F, 0x50, 0x09, 0x03, 0xFF}; 
-    sendMessage(FUNC_REQUEST_ID, udsRequestData, sizeof(udsRequestData), "Diagnostic Session Control"); 
-} 
-
-void turnRightBeamLightOn() { 
-    byte udsRequestData[] = {0x05, 0x2F, 0x50, 0x0A, 0x03, 0xFF}; 
-    sendMessage(FUNC_REQUEST_ID, udsRequestData, sizeof(udsRequestData), "Diagnostic Session Control"); 
- }
-*/
