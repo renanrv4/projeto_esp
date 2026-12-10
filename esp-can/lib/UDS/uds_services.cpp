@@ -4,6 +4,7 @@
 #include <ArduinoJson.h>
 #include "SPIFFS.h"
 #include "uds_services.h"
+#include "attack_types/service_history.h"
 
 #define CHUNK_SIZE 2048
 /**
@@ -102,8 +103,16 @@ void sendMessage(const long id, byte* data, byte len, const char* description, u
     entry.dlc = len;
     memcpy(entry.data, data, len);
     entry.label = labelClass;
-    if (CAN.sendMsgBuf(id, 1, len, data) != CAN_OK) {
+    bool txSuccess = false;
+    if (xSemaphoreTake(canMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+        txSuccess = (CAN.sendMsgBuf(id, 1, len, data) == CAN_OK);
+        xSemaphoreGive(canMutex);
+    }
+    if(!txSuccess) {
         entry.label = LABEL_FAULT;
+    }
+    if(txSuccess && labelClass == LABEL_NORMAL) {
+        addServiceToHistory(id, data, len);
     }
     Serial.println(printLogRow(entry));
     /*
@@ -162,12 +171,12 @@ void sendCommunicationControlNoRxNoTxRequest() {
     sendMessage(PHYS_REQUEST_ID, udsRequestData, sizeof(udsRequestData), "Disable Tx and Rx");
 }
 
-void sendProgrammingDiagnosticSessionRequest() {
+void sendProgrammingDiagnosticSessionRequest(uint8_t labelClass) {
     byte udsRequestData[] = {0x02, 0x10, 0x02};
     sendMessage(PHYS_REQUEST_ID, udsRequestData, sizeof(udsRequestData), "Programming Session Control");
 }
 
-void sendSecurityRequestSeed() {
+void sendSecurityRequestSeed(uint8_t labelClass) {
     byte udsRequestData[] = {0x02, 0x27, 0x01};
     sendMessage(PHYS_REQUEST_ID, udsRequestData, sizeof(udsRequestData), "Security Access Request Seed");
 }
@@ -272,7 +281,7 @@ void sendRoutineControlCheckRoutineDependencies() {
     
 }
 
-void sendECUReset() {
+void sendECUReset(uint8_t labelClass) {
     /**
      * @brief 
      * 11 01 : hard reset

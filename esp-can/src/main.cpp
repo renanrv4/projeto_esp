@@ -9,10 +9,12 @@
 #include <ArduinoJson.h>
 #include "OTA.h"
 #include "uds_services.h"
+#include "flash_state.h"
 
 #include "attack_types.h"
 #include "experiment_manager.h"
 #include "attack_types/sequence_perturbation.h"
+#include "attack_types/service_history.h"
 
 const char* ssid = "RENAN97";
 const char* password = "renan123";
@@ -70,21 +72,6 @@ typedef enum {
     UNLOCK_DONE
 } UnlockState;
 
-typedef enum FlashState {
-    FS_WRITE_SW_FP = 0,
-    FS_WRITE_APP_FP,
-    FS_ERASE_MEMORY,
-    FS_CHECK_ERASE,
-    FS_DOWNLOAD_REQUEST,
-    FS_TRANSFER_DATA,
-    FS_TRANSFER_SEND,
-    FS_TRANSFER_WAIT_ACK,
-    FS_TRANSFER_EXIT,
-    FS_CHECKSUM,
-    FS_CHECK_DEPS,
-    FS_ECU_RESET,
-    FS_DONE
-} FlashState;
 FlashState flashState = FS_WRITE_SW_FP;
 
 unsigned long lastFlush = 0;
@@ -661,6 +648,12 @@ void setup() {
             vTaskDelay(pdMS_TO_TICKS(1000));
         }
     }
+    if (!initializeServiceHistory()) {
+        Serial.println("[ERROR] Failed to initialize Service History!");
+        while (true) {
+            vTaskDelay(pdMS_TO_TICKS(1000));
+        }
+    }
 
     /*
     if(!SPIFFS.exists("/attack_events.csv")) {
@@ -827,20 +820,3 @@ void loop() {
   // Small delay to yield CPU to FreeRTOS tasks] 
   vTaskDelay(50 / portTICK_PERIOD_MS);
 }
-
-/*
-void turnVehicleOn() { 
-    byte udsRequestData[] = {0x05, 0x31, 0x01, 0x02, 0x00, 0xFF}; 
-    sendMessage(FUNC_REQUEST_ID, udsRequestData, sizeof(udsRequestData), "Diagnostic Session Control"); 
-} 
-    
-void turnLeftBeamLightOn() { 
-    byte udsRequestData[] = {0x05, 0x2F, 0x50, 0x09, 0x03, 0xFF}; 
-    sendMessage(FUNC_REQUEST_ID, udsRequestData, sizeof(udsRequestData), "Diagnostic Session Control"); 
-} 
-
-void turnRightBeamLightOn() { 
-    byte udsRequestData[] = {0x05, 0x2F, 0x50, 0x0A, 0x03, 0xFF}; 
-    sendMessage(FUNC_REQUEST_ID, udsRequestData, sizeof(udsRequestData), "Diagnostic Session Control"); 
- }
-*/

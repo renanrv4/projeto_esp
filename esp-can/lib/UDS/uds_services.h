@@ -30,8 +30,8 @@ void sendFlowControl(); // line 20
 void sendExtendedDiagnosticSessionRequest(uint8_t labelClass=LABEL_NORMAL);
 void sendControlDTCSettingRequest(); //line 26
 void sendCommunicationControlNoRxNoTxRequest(); //line 27
-void sendProgrammingDiagnosticSessionRequest(); //line 28
-void sendSecurityRequestSeed(); //line 31
+void sendProgrammingDiagnosticSessionRequest(uint8_t labelClass=LABEL_NORMAL); //line 28
+void sendSecurityRequestSeed(uint8_t labelClass=LABEL_NORMAL); //line 31
 void sendSecurityKey(String key); //line 33
 String sendSeedToDllServer(String seed);
 void sendKey(String key);
@@ -49,7 +49,7 @@ void sendStartTransferData(const char* filePath);
 void sendRequestTransferExit(); //line 139652
 void sendRoutineControlChecksum(); //line 139656
 void sendRoutineControlCheckRoutineDependencies(); //line 139662
-void sendECUReset(); //line 139666
+void sendECUReset(uint8_t labelClass=LABEL_NORMAL); //line 139666
 
 //bool udsIsBlockAcked();
 

@@ -17,7 +17,6 @@ static ExperimentState experimentState = EXPERIMENT_IDLE;
 static constexpr uint32_t NOTIFY_START = (1UL << 0);
 static constexpr uint32_t NOTIFY_STOP  = (1UL << 1);
 
-
 // =====================================================
 // Experiment Task
 // =====================================================
