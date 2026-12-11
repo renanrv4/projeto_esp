@@ -73,12 +73,6 @@ void executeSequencePerturbation(const ExperimentConfig& experiment, TaskHandle_
         randomSeed(esp_random());
     }  
 
-    Serial.printf(
-        "[SEQUENCE PERTURBATION] Starting experiment %lu, run %lu\n",
-        (unsigned long)experiment.experimentId,
-        (unsigned long)experiment.run
-    );
-
     uint32_t startTime = millis();
 
     while ((uint32_t)(millis() - startTime) < spConfig.duration) {
@@ -91,20 +85,18 @@ void executeSequencePerturbation(const ExperimentConfig& experiment, TaskHandle_
         FlashState currentFlashState = flashState;
         switch (spConfig.scenario) {
             case SP_SERVICE_INSERTION:
-                if(currentFlashState == FS_TRANSFER_DATA) {
-                    executeServiceInsertion();
-                }
+                executeServiceInsertion();
                 break;
             case SP_SERVICE_REPETITION:
+                executeServiceRepetition();
                 break;
 
             case SP_SERVICE_VARIATION:
+                executeServiceVariation();
                 break;
 
             case SP_TEMPORAL_DISRUPTION:
-                if(currentFlashState == FS_TRANSFER_DATA) {
-                    executeTemporalDisruption();
-                }
+                executeTemporalDisruption();
                 break;
         }
 
@@ -124,11 +116,6 @@ void executeSequencePerturbation(const ExperimentConfig& experiment, TaskHandle_
             break;
         }
     }
-    Serial.printf(
-        "[SEQUENCE PERTURBATION] Finished experiment %lu, run %lu\n",
-        (unsigned long)experiment.experimentId,
-        (unsigned long)experiment.run
-    );
 }
 
 enum InsertionEvent : uint8_t {

@@ -49,6 +49,7 @@ volatile uint8_t ackBlock = 0;
 
 volatile bool flashInProgress = false;
 volatile bool sessionValid = false;
+volatile bool restartFlashRequested = false;
 bool ecuBusyProcessing = false;
 bool blockAckReceived = false;
 
@@ -73,6 +74,8 @@ typedef enum {
 } UnlockState;
 
 FlashState flashState = FS_WRITE_SW_FP;
+UnlockState unlockState = UNLOCK_IDLE;
+bool keySent = false;
 
 unsigned long lastFlush = 0;
 
@@ -216,10 +219,7 @@ bool sendTransferBlock(const char* path)
     blockAckReceived = false;
 
     // Send UDS block
-    if (xSemaphoreTake(canMutex, pdMS_TO_TICKS(50))) {
-        sendUDSBlock(buffer, bytesRead, blockCounter);
-        xSemaphoreGive(canMutex);
-    }
+    sendUDSBlock(buffer, bytesRead, blockCounter);    
 
     return true;  // block was sent
 }
@@ -240,7 +240,7 @@ bool udsIsBlockAcked() {
     return true;
 }
 /*
-void attackTask(void *pvParameters) {
+void attackTask(void *pvParameters) {   
     for (;;) {
         switch (attackMode) {
             case ATTACK_SEQUENCE_PERTURBATION:
@@ -272,9 +272,6 @@ void attackTask(void *pvParameters) {
 // ================== Unlock Task ==================
 void unlockTask(void *pvParameters) {
 
-    UnlockState state = UNLOCK_IDLE;
-    bool keySent = false;
-
     for (;;) {
 
         if (!startRequests || unlocked) {
@@ -282,84 +279,82 @@ void unlockTask(void *pvParameters) {
             continue;
         }
 
-        switch (state) {
+        switch (unlockState) {
 
             // -----------------------------------------------------------
             case UNLOCK_IDLE:
-                state = UNLOCK_EXT_DIAG_SESSION;
+                unlockState = UNLOCK_EXT_DIAG_SESSION;
                 break;
 
             // -----------------------------------------------------------
             case UNLOCK_EXT_DIAG_SESSION:
                 if (!recEDS) {
-                    if (xSemaphoreTake(canMutex, portMAX_DELAY)) {
-                        sendExtendedDiagnosticSessionRequest();
-                        xSemaphoreGive(canMutex);
-                    }
+                    sendExtendedDiagnosticSessionRequest();
                     vTaskDelay(1000 / portTICK_PERIOD_MS);
                 } else {
-                    state = UNLOCK_PROG_SESSION;
+                    unlockState = UNLOCK_PROG_SESSION;
                 }
                 break;
 
             // -----------------------------------------------------------
             case UNLOCK_PROG_SESSION:
                 if (!recProg) {
-                    if (xSemaphoreTake(canMutex, portMAX_DELAY)) {
-                        sendProgrammingDiagnosticSessionRequest();
-                        xSemaphoreGive(canMutex);
-                    }
+                    sendProgrammingDiagnosticSessionRequest();
                     vTaskDelay(1000 / portTICK_PERIOD_MS);
                 } else {
-                    state = UNLOCK_REQ_SEED;
+                    unlockState = UNLOCK_REQ_SEED;
                 }
                 break;
 
             // -----------------------------------------------------------
             case UNLOCK_REQ_SEED:
                 if (!recSeed) {
-                    if (xSemaphoreTake(canMutex, portMAX_DELAY)) {
-                        sendSecurityRequestSeed();
-                        xSemaphoreGive(canMutex);
-                    }
+                    sendSecurityRequestSeed();
                     vTaskDelay(1000 / portTICK_PERIOD_MS);
                 } else {
-                    state = UNLOCK_SEND_KEY;
+                    unlockState = UNLOCK_SEND_KEY;
                 }
                 break;
 
             // -----------------------------------------------------------
             case UNLOCK_SEND_KEY:
                 if (!keySent) {
-
                     key = sendSeedToDllServer(seed);
-
-                    if (xSemaphoreTake(canMutex, portMAX_DELAY)) {
-                        sendKey(key);
-                        xSemaphoreGive(canMutex);
-                    }
-
+                    sendKey(key);
                     keySent = true;
                     vTaskDelay(1000 / portTICK_PERIOD_MS); // wait for ECU reply
                 }
 
                 if (unlocked) {
-                    state = UNLOCK_DONE;
+                    unlockState = UNLOCK_DONE;
                 } else {
                     keySent = false;
                     recSeed = false; // force a new seed request
-                    state = UNLOCK_REQ_SEED;
+                    unlockState = UNLOCK_REQ_SEED;
                 }
                 break;
 
             // -----------------------------------------------------------
             case UNLOCK_DONE:
-                state = UNLOCK_IDLE; unlocked = true;
+                unlockState = UNLOCK_IDLE; unlocked = true;
                 break;
         }
 
         vTaskDelay(50 / portTICK_PERIOD_MS);
     }
+}
+
+
+void resetUnlock() {
+    unlocked = false;
+    sessionValid = false;
+
+    recEDS = false;
+    recProg = false;
+    recSeed = false;
+
+    keySent = false;
+    unlockState = UNLOCK_IDLE;
 }
 
 // ================== TP Task ==================
@@ -381,11 +376,42 @@ void testerPresentTask(void *param) {
 
 // ================== Flash Task ==================
 
-
 void flashTask(void *pvParameters) {  
 
     for (;;) 
     {   
+        if (restartFlashRequested) {
+            restartFlashRequested = false;
+
+            // Reset all flags
+            swFingerprint = false;
+            appFingerprint = false;
+            erased = false;
+            routineChecked = false;
+            downloadRequest = false;
+            checksumOk = false;
+            finalDep = false;
+            exited = false;
+            reset = false;
+            alreadyDownloaded = false;
+
+            resetUnlock();
+
+            blockCounter = 1;
+            allDataTransferred = false;
+            flashInProgress = false;
+            blockAckReceived = false;
+
+            if (transferFile) {
+                transferFile.close();
+            }
+
+            flashState = FS_WRITE_SW_FP;
+
+            logBuffer = "";
+            output = "";
+        }
+
         if (!sessionValid) {
             flashState = FS_WRITE_SW_FP; // ou reset total
             vTaskDelay(100 / portTICK_PERIOD_MS);
@@ -400,10 +426,7 @@ void flashTask(void *pvParameters) {
                 // Step 1: Write App SW Fingerprint
                 if (!swFingerprint)
                 {
-                    if (xSemaphoreTake(canMutex, portMAX_DELAY)) {
-                        writeDataByIdAppSwFingerprint();
-                        xSemaphoreGive(canMutex);
-                    }
+                    writeDataByIdAppSwFingerprint();
                 }
                 else {
                     flashState = FS_WRITE_APP_FP;
@@ -415,10 +438,7 @@ void flashTask(void *pvParameters) {
                 // Step 2: Write App Data Fingerprint
                 if (!appFingerprint)
                 {
-                    if (xSemaphoreTake(canMutex, portMAX_DELAY)) {
-                        writeDataByIdAppDataFingerprint();
-                        xSemaphoreGive(canMutex);
-                    }
+                    writeDataByIdAppDataFingerprint();
                 }
                 else {
                     flashState = FS_ERASE_MEMORY;
@@ -427,28 +447,22 @@ void flashTask(void *pvParameters) {
 
                 // ======================================================
                 case FS_ERASE_MEMORY:
-                // Step 3: Routine Control Erase Memory
-                if (!erased)
-                {
-                    if (xSemaphoreTake(canMutex, portMAX_DELAY)) {
-                        sendRoutineControleEraseMemory();
-                        xSemaphoreGive(canMutex);
+                    sendRoutineControleEraseMemory();
+                    flashState = FS_WAIT_ERASE;
+                    break;
+
+                case FS_WAIT_ERASE:
+                    if (erased) {
+                        flashState = FS_CHECK_ERASE;
                     }
-                }
-                else {
-                    flashState = FS_CHECK_ERASE;
-                }
-                break;
+                    break;
 
                 // ======================================================
                 case FS_CHECK_ERASE:
                 // Step 4: Routine Control Check Routine
                 if (!routineChecked)
                 {
-                    if (xSemaphoreTake(canMutex, portMAX_DELAY)) {
-                        sendRoutineControlCheckRoutine();
-                        xSemaphoreGive(canMutex);
-                    }
+                    sendRoutineControlCheckRoutine();
                 }
                 else {
                     flashState = FS_DOWNLOAD_REQUEST;
@@ -460,10 +474,7 @@ void flashTask(void *pvParameters) {
                 // Step 5: Send Download Request
                 if (!downloadRequest)
                 {
-                    if (xSemaphoreTake(canMutex, portMAX_DELAY)) {
-                        sendDownloadRequest();
-                        xSemaphoreGive(canMutex);
-                    }
+                    sendDownloadRequest();
                 }
                 else {
                     flashState = FS_TRANSFER_DATA;
@@ -507,17 +518,12 @@ void flashTask(void *pvParameters) {
                 }
                 break;
 
-
-
                 // ======================================================
                 case FS_TRANSFER_EXIT:
                 // Step 7: Request Transfer Exit
                 if (!exited)
                 {
-                    if (xSemaphoreTake(canMutex, portMAX_DELAY)) {
-                        sendRequestTransferExit();
-                        xSemaphoreGive(canMutex);
-                    }
+                    sendRequestTransferExit();
                 }
                 else {
                     flashState = FS_CHECKSUM;
@@ -529,10 +535,7 @@ void flashTask(void *pvParameters) {
                 // Step 8: Checksum
                 if (!checksumOk)
                 {
-                    if (xSemaphoreTake(canMutex, portMAX_DELAY)) {
-                        sendRoutineControlChecksum();
-                        xSemaphoreGive(canMutex);
-                    }
+                    sendRoutineControlChecksum();
                 }
                 else {
                     flashState = FS_CHECK_DEPS;
@@ -544,10 +547,7 @@ void flashTask(void *pvParameters) {
                 // Step 9: Check routine dependencies
                 if (!finalDep)
                 {
-                    if (xSemaphoreTake(canMutex, portMAX_DELAY)) {
-                        sendRoutineControlCheckRoutineDependencies();
-                        xSemaphoreGive(canMutex);
-                    }
+                    sendRoutineControlCheckRoutineDependencies();
                 }
                 else {
                     flashState = FS_ECU_RESET;
@@ -557,16 +557,12 @@ void flashTask(void *pvParameters) {
                 // ======================================================
                 case FS_ECU_RESET:
                 // Step 10: ECU Reset
-                if (!reset)
-                {
-                    if (xSemaphoreTake(canMutex, portMAX_DELAY)) {
+                    if (!reset) { 
                         sendECUReset();
-                        xSemaphoreGive(canMutex);
                     }
-                }
-                else {
-                    flashState = FS_DONE;
-                }
+                    else {
+                        flashState = FS_DONE;
+                    }
                 break;
 
                 // ======================================================
@@ -582,34 +578,10 @@ void flashTask(void *pvParameters) {
 }
 
 // ======== Start Flash ========
+
 void startFlash() {
     // Reset all flags and states
-    swFingerprint = false;
-    appFingerprint = false;
-    erased = false;
-    routineChecked = false;
-    downloadRequest = false;
-    checksumOk = false;
-    finalDep = false;
-    exited = false;
-    reset = false;
-    alreadyDownloaded = false;
-    logBuffer = "";
-    output = "";
-    recEDS = false;
-    recProg = false;
-    recSeed = false;
-    unlocked = false;
-
-    blockCounter = 1;
-    allDataTransferred = false;
-    flashInProgress = false;
-    blockAckReceived = false;
-
-    if (transferFile) {
-        transferFile.close();
-    }
-    flashState = FS_WRITE_SW_FP;
+    restartFlashRequested = true;
 }
 
 // ================== Setup ==================
@@ -752,12 +724,6 @@ void setup() {
             server.send(200, "application/json", "{\"status\":\"configured\"}");
             return;
         }
-    
-        Serial.printf(
-            "[EXPERIMENT] Configured: ID=%lu, Run=%lu\n",
-            (unsigned long)newExperiment.experimentId,
-            (unsigned long)newExperiment.run
-        );
     
         server.send(200, "application/json", "{\"status\":\"configured\"}");
     });

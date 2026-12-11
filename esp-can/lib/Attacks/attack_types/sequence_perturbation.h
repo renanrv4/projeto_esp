@@ -35,4 +35,9 @@ void executeSequencePerturbation(
     TaskHandle_t taskHandle
 );
 
+static void executeServiceInsertion();
+static void executeServiceRepetition();
+static void executeServiceVariation();
+static void executeTemporalDisruption();
+
 #endif

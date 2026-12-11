@@ -5,6 +5,7 @@ const char* getFlashStateName(FlashState state) {
         case FS_WRITE_SW_FP:       return "WRITE_SW_FP";
         case FS_WRITE_APP_FP:      return "WRITE_APP_FP";
         case FS_ERASE_MEMORY:      return "ERASE_MEMORY";
+        case FS_WAIT_ERASE:        return "WAIT_ERASE";
         case FS_CHECK_ERASE:       return "CHECK_ERASE";
         case FS_DOWNLOAD_REQUEST:  return "DOWNLOAD_REQUEST";
         case FS_TRANSFER_DATA:     return "TRANSFER_DATA";

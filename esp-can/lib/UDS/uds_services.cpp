@@ -104,8 +104,9 @@ void sendMessage(const long id, byte* data, byte len, const char* description, u
     memcpy(entry.data, data, len);
     entry.label = labelClass;
     bool txSuccess = false;
-    if (xSemaphoreTake(canMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
-        txSuccess = (CAN.sendMsgBuf(id, 1, len, data) == CAN_OK);
+    if (xSemaphoreTake(canMutex, portMAX_DELAY) == pdTRUE) {
+        byte result = CAN.sendMsgBuf(id, 1, len, data);
+        txSuccess = (result == CAN_OK);
         xSemaphoreGive(canMutex);
     }
     if(!txSuccess) {

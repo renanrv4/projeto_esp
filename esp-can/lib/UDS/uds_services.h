@@ -1,6 +1,11 @@
 #ifndef UDS_H
 #define UDS_H
 
+#include <Arduino.h>
+#include <FS.h>
+#include <SPIFFS.h>
+#include <mcp_can.h>
+
 enum LogLabel : uint8_t {
     LABEL_NORMAL = 0,
     LABEL_SEQ_PERTURB = 1,

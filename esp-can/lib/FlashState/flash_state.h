@@ -5,6 +5,7 @@ typedef enum FlashState {
     FS_WRITE_SW_FP = 0,
     FS_WRITE_APP_FP,
     FS_ERASE_MEMORY,
+    FS_WAIT_ERASE,
     FS_CHECK_ERASE,
     FS_DOWNLOAD_REQUEST,
     FS_TRANSFER_DATA,
